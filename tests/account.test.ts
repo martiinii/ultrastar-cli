@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openStore } from "../src/store.ts";
 import { createCatalog } from "../src/usdb.ts";
+import { signedIn } from "./harness.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -78,7 +79,7 @@ test("fresh sign-in registers once across concurrent requests, reuses the saved 
       return new Response("No results");
     }
     forms.push(init.body as URLSearchParams);
-    return new Response("", { headers: { "set-cookie": "sid=abc; HttpOnly" } });
+    return link === "register" ? new Response('<input name="pass2">') : signedIn();
   };
   const store = openStore(dir);
   const catalog = createCatalog(store, request, {});
@@ -105,6 +106,68 @@ test("fresh sign-in registers once across concurrent requests, reuses the saved 
   expect(forms[2]?.get("pass")).toBe(pass);
 });
 
+test("startup recovers a pending account without repeating registration", async () => {
+  const dir = directory();
+  const previous = openStore(dir);
+  const pending = previous.account();
+  previous.close();
+  const store = open(dir);
+  const catalog = createCatalog(
+    store,
+    async (url, init) => {
+      expect(url).toEndWith("?link=login");
+      const form = init.body as URLSearchParams;
+      expect(form.get("user")).toBe(pending.user);
+      expect(form.get("pass")).toBe(pending.pass);
+      return signedIn();
+    },
+    {},
+  );
+  await catalog.login(new AbortController().signal);
+  expect(store.account().registered).toBe(true);
+});
+
+test("a pending identity that never registered can complete signup", async () => {
+  const store = open();
+  const pending = store.account();
+  const actions: string[] = [];
+  const catalog = createCatalog(
+    store,
+    async (url, init) => {
+      actions.push(new URL(url).searchParams.get("link") ?? "");
+      expect((init.body as URLSearchParams).get("user")).toBe(pending.user);
+      if (actions.length === 1) return new Response("Welcome, Please login ...");
+      if (url.includes("register")) return new Response('<input name="pass2">');
+      return signedIn();
+    },
+    {},
+  );
+  await catalog.login(new AbortController().signal);
+  expect(actions).toEqual(["login", "register", "login"]);
+  expect(store.account().registered).toBe(true);
+});
+
+test("ambiguous login responses never confirm an account or trigger registration", async () => {
+  const store = open();
+  store.account();
+  const responses = [
+    new Response("Service unavailable", { headers: { "set-cookie": "sid=guest" } }),
+    new Response('<a href="?link=logout">Logout</a>'),
+  ];
+  for (const response of responses) {
+    const catalog = createCatalog(
+      store,
+      async (url) => {
+        expect(url).toEndWith("?link=login");
+        return response;
+      },
+      {},
+    );
+    await expect(catalog.login(new AbortController().signal)).rejects.toThrow("Try again later");
+    expect(store.account().registered).toBe(false);
+  }
+});
+
 test("failed login with a guest cookie is rejected and retry uses the same identity", async () => {
   const store = open();
   const users: string[] = [];
@@ -113,13 +176,18 @@ test("failed login with a guest cookie is rejected and retry uses the same ident
     store,
     async (url, init) => {
       users.push((init.body as URLSearchParams).get("user") ?? "");
-      const html = fail && url.includes("login") ? '<input name="pass" type="password">' : "";
-      return new Response(html, { headers: { "set-cookie": "sid=abc" } });
+      if (url.includes("register")) return new Response('<input name="pass2">');
+      return fail
+        ? new Response('<input name="pass" type="password">', {
+            headers: { "set-cookie": "sid=guest" },
+          })
+        : signedIn();
     },
     {},
   );
   const signal = new AbortController().signal;
   await expect(catalog.login(signal)).rejects.toThrow("login failed");
+  expect(store.account().registered).toBe(false);
   fail = false;
   await catalog.login(signal);
   expect(new Set(users).size).toBe(1);
@@ -152,7 +220,7 @@ test("cancelling one sign-in waiter leaves the other signed in", async () => {
   const login = catalog.login(one.signal);
   const waiting = catalog.login(other.signal);
   one.abort();
-  gate.resolve(new Response("", { headers: { "set-cookie": "sid=abc" } }));
+  gate.resolve(signedIn());
   await expect(login).rejects.toThrow();
   await waiting;
 });
@@ -168,8 +236,7 @@ test("an expired session signs in again once without registering a second accoun
         register++;
         return new Response("");
       }
-      if (url.includes("login"))
-        return new Response("", { headers: { "set-cookie": `sid=${++login}` } });
+      if (url.includes("login")) return signedIn(`sid=${++login}`);
       reads++;
       expect(new Headers(init.headers).get("cookie")).toBe(`sid=${reads}`);
       return new Response(reads === 1 ? "Welcome, Please login ..." : "No results");

@@ -87,16 +87,40 @@ export function createCatalog(
     return response;
   }
 
+  async function requestSession(user: string, pass: string, signal: AbortSignal) {
+    const response = await send(
+      "index.php?link=login",
+      signal,
+      new URLSearchParams({ user, pass, login: "Login" }),
+    );
+    const html = await response.text();
+    signal.throwIfAborted();
+    // USDB renders the guest greeting before processing a successful login.
+    if (!/<a\b[^>]*\bhref=["']?[^"'\s>]*[?&]link=logout\b/i.test(html)) {
+      if (loginForm(html)) return undefined;
+      throw new Error("Unrecognized USDB login response. Try again later.");
+    }
+    const pairs = response.headers
+      .getSetCookie()
+      .map((c) => c.split(";", 1)[0])
+      .filter((pair) => pair && /^[^=]+=.+/.test(pair));
+    if (!pairs.length) throw new Error("USDB did not return a session cookie. Try again later.");
+    return pairs.join("; ");
+  }
+
   async function authenticate(signal: AbortSignal) {
     const { USDB_USER, USDB_PASS } = env;
     const manual = USDB_USER !== undefined || USDB_PASS !== undefined;
     const account = manual
-      ? { user: USDB_USER, pass: USDB_PASS, registered: true }
+      ? { user: USDB_USER, pass: USDB_PASS, registered: true, fresh: false }
       : store.account();
     const { user, pass } = account;
     if (!user || !pass)
       throw new Error("Set both USDB_USER and USDB_PASS or unset both for automatic login.");
-    if (!account.registered) {
+
+    // A previous run may have created the account without verifying it locally.
+    let session = account.fresh ? undefined : await requestSession(user, pass, signal);
+    if (!session && !account.registered) {
       const registration = await send(
         "index.php?link=register",
         signal,
@@ -109,28 +133,13 @@ export function createCatalog(
           Submit: "Submit",
         }),
       );
-      const html = await registration.text();
-      signal.throwIfAborted();
-      if (/<input\b[^>]*name=["']?pass2(?:["'\s>])/i.test(html)) {
-        throw new Error("USDB rejected registration. Retry or set USDB_USER and USDB_PASS.");
-      }
-      // A subsequent login outage must not submit the registration form again.
-      store.registered();
+      // The registration form can still appear after success. Verify by signing in.
+      await registration.text();
+      session = await requestSession(user, pass, signal);
     }
-    const response = await send(
-      "index.php?link=login",
-      signal,
-      new URLSearchParams({ user, pass, login: "Login" }),
-    );
-    const pairs = response.headers
-      .getSetCookie()
-      .map((c) => c.split(";", 1)[0])
-      .filter((pair) => pair && /^[^=]+=.+/.test(pair));
-    const html = await response.text();
-    signal.throwIfAborted();
-    if (!pairs.length || loginForm(html))
-      throw new Error("USDB login failed. Retry or set USDB_USER and USDB_PASS.");
-    cookie = pairs.join("; ");
+    if (!session) throw new Error("USDB login failed. Retry or set USDB_USER and USDB_PASS.");
+    if (!account.registered) store.registered();
+    cookie = session;
   }
 
   // Cancelling one job must not end the session setup for other jobs.

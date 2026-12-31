@@ -86,7 +86,7 @@ export function openStore(dir = envPaths("ultrastar-cli", { suffix: "" }).data) 
       return sqlite
         .transaction(() => {
           const saved = db.select().from(account).get();
-          if (saved) return saved;
+          if (saved) return { ...saved, fresh: false };
           const created = {
             id: 1,
             user: `us-${randomBytes(6).toString("hex")}`,
@@ -94,7 +94,7 @@ export function openStore(dir = envPaths("ultrastar-cli", { suffix: "" }).data) 
             registered: false,
           };
           db.insert(account).values(created).run();
-          return created;
+          return { ...created, fresh: true };
         })
         .immediate();
     },

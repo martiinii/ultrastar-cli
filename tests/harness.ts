@@ -8,6 +8,13 @@ import type { ConfirmOverwrite } from "../src/library.ts";
 import type { RunCommand } from "../src/media.ts";
 import { openStore } from "../src/store.ts";
 import { createCatalog } from "../src/usdb.ts";
+
+export function signedIn(cookie = "sid=abc") {
+  return new Response('Welcome, Please login ... <a href="index.php?link=logout">Logout</a>', {
+    headers: { "Set-Cookie": `${cookie}; Path=/; HttpOnly` },
+  });
+}
+
 export async function setup(
   options: {
     failMedia?: boolean;
@@ -36,7 +43,7 @@ export async function setup(
         new Response(Bun.file(join(import.meta.dir, "fixtures", name)));
       switch (new URL(url).searchParams.get("link")) {
         case "login":
-          return new Response("", { headers: { "Set-Cookie": "sid=secret; Path=/; HttpOnly" } });
+          return signedIn("sid=secret");
         case "list":
           return fixture("search.html");
         case "editsongs":
