@@ -1,28 +1,10 @@
-import { join } from "node:path";
 import { decodeHTML } from "entities";
-import envPaths from "env-paths";
-import { z } from "zod";
 import type { Song } from "./library.ts";
+import type { openStore } from "./store.ts";
 
-const credentials = z.object({ user: z.string().min(1), pass: z.string().min(1) });
-type Credentials = z.infer<typeof credentials>;
 export type Search = { artist?: string; title?: string; page?: number };
 export type Page = { page: number; totalPages: number; songs: (Song & { languages: string[] })[] };
 type Request = (url: string, init: RequestInit) => Promise<Response>;
-
-async function loadCredentials() {
-  const { USDB_USER: user, USDB_PASS: pass } = process.env;
-  const legacy = Bun.file(
-    join(envPaths("ultrascrap-cli", { suffix: "" }).cache, "credentials.json"),
-  );
-  let value: unknown = { user, pass };
-  if (user === undefined && pass === undefined && (await legacy.exists())) {
-    value = await legacy.json().catch(() => null);
-  }
-  const result = credentials.safeParse(value);
-  if (!result.success) throw new Error("Set USDB_USER and USDB_PASS to sign in to USDB.");
-  return result.data;
-}
 
 function parsePage(html: string, page: number): Page {
   const count = html.match(/<br>There are\s+\d+\s+results? on\s+(\d+)\s+page/);
@@ -80,11 +62,16 @@ function videoId(html: string) {
   }
 }
 
+type IdentityStore = Pick<ReturnType<typeof openStore>, "account" | "registered">;
+
 export function createCatalog(
+  store: IdentityStore,
   request: Request = fetch,
-  credentialsForLogin: () => Promise<Credentials> = loadCredentials,
+  env: Record<string, string | undefined> = process.env,
 ) {
   let cookie: string | undefined;
+  let signingIn: { promise: Promise<void>; controller: AbortController; users: number } | undefined;
+
   async function send(path: string, signal: AbortSignal, form?: URLSearchParams) {
     signal.throwIfAborted();
     const response = await request(`https://usdb.animux.de/${path}`, {
@@ -100,23 +87,101 @@ export function createCatalog(
     return response;
   }
 
-  async function login(signal: AbortSignal) {
-    if (cookie) return;
-    const { user, pass } = await credentialsForLogin();
+  async function authenticate(signal: AbortSignal) {
+    const { USDB_USER, USDB_PASS } = env;
+    const manual = USDB_USER !== undefined || USDB_PASS !== undefined;
+    const account = manual
+      ? { user: USDB_USER, pass: USDB_PASS, registered: true }
+      : store.account();
+    const { user, pass } = account;
+    if (!user || !pass)
+      throw new Error("Set both USDB_USER and USDB_PASS or unset both for automatic login.");
+    if (!account.registered) {
+      const registration = await send(
+        "index.php?link=register",
+        signal,
+        new URLSearchParams({
+          user,
+          mail: `${user}@example.com`,
+          pass,
+          pass2: pass,
+          sprache: "English",
+          Submit: "Submit",
+        }),
+      );
+      const html = await registration.text();
+      signal.throwIfAborted();
+      if (/<input\b[^>]*name=["']?pass2(?:["'\s>])/i.test(html)) {
+        throw new Error("USDB rejected registration. Retry or set USDB_USER and USDB_PASS.");
+      }
+      // A subsequent login outage must not submit the registration form again.
+      store.registered();
+    }
     const response = await send(
       "index.php?link=login",
       signal,
       new URLSearchParams({ user, pass, login: "Login" }),
     );
-    const pairs = response.headers.getSetCookie().map((c) => c.split(";", 1)[0]);
-    await response.body?.cancel();
-    if (!pairs.length) throw new Error("USDB login failed. Check USDB_USER and USDB_PASS.");
+    const pairs = response.headers
+      .getSetCookie()
+      .map((c) => c.split(";", 1)[0])
+      .filter((pair) => pair && /^[^=]+=.+/.test(pair));
+    const html = await response.text();
+    signal.throwIfAborted();
+    if (!pairs.length || loginForm(html))
+      throw new Error("USDB login failed. Retry or set USDB_USER and USDB_PASS.");
     cookie = pairs.join("; ");
   }
 
-  return {
-    async search({ artist, title, page = 1 }: Search, signal: AbortSignal) {
+  // Cancelling one job must not end the session setup for other jobs.
+  async function login(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (cookie) return;
+    if (!signingIn) {
+      const controller = new AbortController();
+      signingIn = {
+        controller,
+        users: 0,
+        promise: authenticate(controller.signal).finally(() => {
+          signingIn = undefined;
+        }),
+      };
+    }
+    const current = signingIn;
+    current.users++;
+    const cancel = () => {
+      if (--current.users === 0) current.controller.abort();
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await current.promise;
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }
+
+  function loginForm(html: string) {
+    return (
+      /<input\b[^>]*name=["']?pass(?:["'\s>])/i.test(html) || /Welcome, Please login/i.test(html)
+    );
+  }
+
+  async function pageText(path: string, signal: AbortSignal, form?: URLSearchParams) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       await login(signal);
+      const usedCookie = cookie;
+      const response = await send(path, signal, form);
+      const html = await response.text();
+      if (!loginForm(html)) return html;
+      if (cookie === usedCookie) cookie = undefined;
+    }
+    throw new Error("USDB session expired. Retry to sign in again.");
+  }
+
+  return {
+    login,
+    async search({ artist, title, page = 1 }: Search, signal: AbortSignal) {
       const form = new URLSearchParams({
         order: "lastchange",
         ud: "desc",
@@ -125,17 +190,13 @@ export function createCatalog(
       });
       if (artist?.trim()) form.set("interpret", artist.trim());
       if (title?.trim()) form.set("title", title.trim());
-      return parsePage(await (await send("?link=list", signal, form)).text(), page);
+      return parsePage(await pageText("?link=list", signal, form), page);
     },
     async chart(id: number, signal: AbortSignal) {
-      await login(signal);
-      const response = await send(`?link=editsongs&id=${id}`, signal);
-      return parseChart(await response.text(), id);
+      return parseChart(await pageText(`?link=editsongs&id=${id}`, signal), id);
     },
     async video(id: number, signal: AbortSignal) {
-      await login(signal);
-      const response = await send(`?link=detail&id=${id}`, signal);
-      return videoId(await response.text());
+      return videoId(await pageText(`?link=detail&id=${id}`, signal));
     },
     async cover(id: number, signal: AbortSignal) {
       await login(signal);

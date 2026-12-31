@@ -8,7 +8,7 @@ if (!targets.includes(target)) throw new Error(`Unsupported build host: ${target
 const tag = process.env.RELEASE_TAG;
 if (tag && !/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Expected a stable vX.Y.Z release tag.");
 const version = tag ? tag.slice(1) : "0.0.0-local";
-const repository = process.env.GITHUB_REPOSITORY ?? "martiinii/UltraStar-CLI";
+const repository = process.env.GITHUB_REPOSITORY ?? "martiinii/ultrastar-cli";
 const common = {
   version,
   license: "MIT",

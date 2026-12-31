@@ -18,7 +18,7 @@ async function main(args: string[]) {
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   try {
-    const app = application(store, createCatalog());
+    const app = application(store, createCatalog(store));
     if (args.length) return await cli(app, args, controller.signal);
     const { interactive } = await import("./tui.tsx");
     await interactive(app, controller.signal);

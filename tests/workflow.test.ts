@@ -1,72 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { application } from "../src/app.ts";
-import { cli } from "../src/cli.ts";
-import { openStore } from "../src/store.ts";
-import { createCatalog } from "../src/usdb.ts";
+import { setup as createHarness } from "./harness.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
 
-async function setup(options: { failMedia?: boolean; cover?: boolean; chart?: string } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "ultrastar-"));
-  const store = openStore(dir);
-  cleanup.push(async () => {
-    store.close();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const saveDir = join(dir, "songs");
-  store.update({ saveDir });
-  const requests: { url: string; init: RequestInit }[] = [];
-  const catalog = createCatalog(
-    async (url, init) => {
-      requests.push({ url, init });
-      const fixture = (name: string) =>
-        new Response(Bun.file(join(import.meta.dir, "fixtures", name)));
-      switch (new URL(url).searchParams.get("link")) {
-        case "login":
-          return new Response("", { headers: { "Set-Cookie": "sid=secret; Path=/; HttpOnly" } });
-        case "list":
-          return fixture("search.html");
-        case "editsongs":
-          return options.chart === undefined ? fixture("chart.html") : new Response(options.chart);
-        case "detail":
-          return fixture("details.html");
-        default:
-          return options.cover
-            ? new Response(new Uint8Array([255, 216, 255, 217]))
-            : new Response("", { status: 404 });
-      }
-    },
-    async () => ({ user: "fixture", pass: "private" }),
-  );
-  const app = application(store, catalog, async (command, stage) => {
-    if (command[0] === "yt-dlp") {
-      expect(command.slice(-2)).toEqual(["--", "https://youtu.be/fixture_123"]);
-      await Bun.write(join(stage, "video.mp4"), "test stub");
-      return "";
-    }
-    expect(command[0]).toBe("ffprobe");
-    return JSON.stringify({
-      format: { format_name: "mov,mp4" },
-      streams: options.failMedia ? [] : [{ codec_type: "video" }, { codec_type: "audio" }],
-    });
-  });
-  const controller = new AbortController();
-  async function invoke(...args: string[]) {
-    const out: string[] = [];
-    const err: string[] = [];
-    const code = await cli(app, args, controller.signal, {
-      out: (line) => out.push(line),
-      err: (line) => err.push(line),
-    });
-    return { code, out: out.join("\n"), err: err.join("\n") };
-  }
-  return { invoke, requests, saveDir, controller };
+async function setup(...args: Parameters<typeof createHarness>) {
+  const harness = await createHarness(...args);
+  cleanup.push(harness.close);
+  return harness;
 }
 
 test("search keeps USDB sort, offsets and languages, strips markup and ignores invalid IDs", async () => {
@@ -163,4 +108,159 @@ test("usage errors and cancellation do not contact USDB", async () => {
   controller.abort();
   expect((await invoke("search")).code).toBe(130);
   expect(requests).toHaveLength(0);
+});
+
+test("uses a linked video first, prefers 1080p and reports stream progress on stderr", async () => {
+  const { commands, invoke } = await setup({
+    onVideo: async (_cmd, _dir, _signal, line) => {
+      line?.("random output");
+      line?.("ultrastar|avc|none|600|1000|NA|NA|NA|2097152|62");
+      line?.("ultrastar|none|opus|NA|NA|NA|2|8|NA|NA");
+      line?.("ultrastar|avc|opus|3|NA|6|NA|NA|NA|NA");
+      return "";
+    },
+  });
+  const result = await invoke("download", "17", "--json");
+  expect(result.code).toBe(0);
+  expect(commands).toHaveLength(2);
+  expect(commands[0]?.at(-1)).toBe("https://youtu.be/fixture_123");
+  expect(commands[0]).toContain("res:1080,ext");
+  expect(commands[0]?.join(" ")).not.toContain("height<=");
+  expect(result.err).toContain("Video  60%  2.0 MiB/s  ETA 1:02");
+  expect(result.err).toContain("Audio  25%");
+  expect(result.err).toContain("Media  50%");
+  expect(result.err).not.toContain("NaN");
+  expect(JSON.parse(result.out).data.path).toBeTruthy();
+});
+
+test("fallback skips broken entries, Shorts and live streams, then takes the first usable match", async () => {
+  const { invoke, commands } = await setup({
+    detail: "No links",
+    searchOutput: [
+      "invalid",
+      '{"id":"short"}',
+      '{"id":"fixture_100","url":"https://www.youtube.com/shorts/fixture_100"}',
+      '{"id":"fixture_101","live_status":"is_live"}',
+      '{"id":"fixture_102"}',
+      '{"id":"fixture_103"}',
+    ].join("\n"),
+  });
+  const result = await invoke("download", "17");
+  expect(result.code).toBe(0);
+  expect(commands[0]?.at(-1)).toBe("ytsearch5:A & B Test: One");
+  expect(commands[0]).toContain("--skip-download");
+  expect(commands[1]?.at(-1)).toBe("https://youtu.be/fixture_102");
+});
+
+test("no YouTube match leaves no partial output", async () => {
+  const { invoke, commands, saveDir } = await setup({ detail: "empty" });
+  const result = await invoke("download", "17");
+  expect(result.code).toBe(1);
+  expect(result.err).toContain("No suitable video");
+  expect(commands).toHaveLength(1);
+  expect(await readdir(saveDir)).toEqual([]);
+});
+
+test("resolution and concurrency are validated, persisted, and resolution can be overridden once", async () => {
+  const { invoke, commands, requests } = await setup();
+  expect((await invoke("config", "set", "resolution", "4k")).code).toBe(0);
+  expect((await invoke("config", "set", "resolution", "9999")).code).toBe(2);
+  expect((await invoke("config", "set", "concurrency", "2")).code).toBe(0);
+  expect((await invoke("config", "set", "concurrency", "0")).code).toBe(2);
+  expect((await invoke("download", "17", "--resolution", "900")).code).toBe(2);
+  expect(requests).toHaveLength(0);
+  expect((await invoke("download", "17", "--resolution", "720p")).code).toBe(0);
+  expect(commands[0]).toContain("res:720,ext");
+  expect((await invoke("config", "get", "resolution")).out).toBe("2160");
+  expect((await invoke("config", "reset", "resolution")).code).toBe(0);
+  expect((await invoke("config", "get", "resolution")).out).toBe("1080");
+  expect((await invoke("config", "get", "concurrency")).out).toBe("2");
+});
+
+test("batch downloads share one login, deduplicate IDs, respect the configured limit and retain input order", async () => {
+  let running = 0,
+    peak = 0;
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const { invoke, requests, commands } = await setup({
+    onVideo: async () => {
+      peak = Math.max(peak, ++running);
+      if (running === 2) started.resolve();
+      await gate.promise;
+      running--;
+      return "";
+    },
+  });
+  await invoke("config", "set", "concurrency", "2");
+  const pending = invoke("download", "18", "17", "17", "19", "--template", "{{usdbId}}", "--json");
+  await started.promise;
+  expect(requests.filter((r) => r.url.includes("editsongs"))).toHaveLength(2);
+  gate.resolve();
+  const result = await pending;
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.out).data.map((v: { id: number }) => v.id)).toEqual([18, 17, 19]);
+  expect(peak).toBe(2);
+  expect(commands).toHaveLength(6);
+  expect(requests.filter((r) => r.url.includes("login"))).toHaveLength(1);
+});
+
+test("active and waiting jobs cancel independently and the freed slot is reused", async () => {
+  const started = Promise.withResolvers<void>();
+  let attempts = 0;
+  const { app, saveDir, requests } = await setup({
+    onVideo: async (_cmd, _dir, signal) => {
+      if (attempts++ === 0) {
+        started.resolve();
+        await new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+      }
+      return "";
+    },
+  });
+  app.update({ concurrency: 1, template: "{{usdbId}}" });
+  const a = new AbortController(),
+    b = new AbortController(),
+    c = new AbortController();
+  const download = (id: number, controller: AbortController) =>
+    app.download(id, {}, controller.signal, () => {});
+  const first = download(1, a);
+  await started.promise;
+  const waiting = download(2, b);
+  const last = download(3, c);
+  await expect(download(3, c)).rejects.toThrow("already queued");
+  b.abort();
+  await expect(waiting).rejects.toThrow();
+  a.abort();
+  await expect(first).rejects.toThrow();
+  expect(await last).toBe(join(saveDir, "3"));
+  expect(await readdir(saveDir)).toEqual(["3"]);
+  expect(requests.some((r) => r.url.endsWith("id=2"))).toBe(false);
+});
+
+test("only interactive confirmation can replace an existing package and unrelated files survive", async () => {
+  let accepted = false;
+  const prompts: string[] = [];
+  const { invoke, commands } = await setup({
+    confirm: async (path) => {
+      prompts.push(path);
+      return accepted;
+    },
+  });
+  const { out: path } = await invoke("download", "17");
+  const media = Bun.file(join(path, "video.mp4"));
+  await Bun.write(media, "old media");
+  await Bun.write(join(path, "notes.md"), "keep me");
+  await Bun.write(join(path, "cover.jpg"), "stale");
+  expect((await invoke("download", "17", "--json")).code).toBe(1);
+  expect(prompts).toBeEmpty();
+  expect((await invoke("download", "17")).code).toBe(1);
+  expect(prompts).toEqual([path]);
+  expect(commands).toHaveLength(2);
+  expect(await media.text()).toBe("old media");
+  accepted = true;
+  expect((await invoke("download", "17")).code).toBe(0);
+  expect(await Bun.file(join(path, "video.mp4")).text()).toBe("test stub");
+  expect(await Bun.file(join(path, "notes.md")).text()).toBe("keep me");
+  expect(await Bun.file(join(path, "cover.jpg")).exists()).toBe(false);
 });

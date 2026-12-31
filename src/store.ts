@@ -1,17 +1,34 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { desc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import envPaths from "env-paths";
 import { z } from "zod";
-import { defaults, destination, InvalidSetting, type Settings, type Song } from "./library.ts";
+import {
+  defaults,
+  destination,
+  InvalidSetting,
+  resolutions,
+  type Settings,
+  type Song,
+} from "./library.ts";
+import { migrate } from "./migrations.ts";
 
 const preferences = sqliteTable("preferences", {
   id: integer().primaryKey(),
   saveDir: text().notNull(),
   template: text().notNull(),
+  resolution: integer().notNull(),
+  concurrency: integer().notNull(),
+});
+const account = sqliteTable("account", {
+  id: integer().primaryKey(),
+  user: text().notNull(),
+  pass: text().notNull(),
+  registered: integer({ mode: "boolean" }).notNull(),
 });
 const history = sqliteTable("history", {
   path: text().primaryKey(),
@@ -22,33 +39,29 @@ const history = sqliteTable("history", {
   completed: integer().notNull(),
 });
 
-const schema = z.strictObject({ saveDir: z.string(), template: z.string() });
-function validate(value: unknown) {
+const schema = z.strictObject({
+  saveDir: z.string(),
+  template: z.string(),
+  resolution: z.literal(resolutions),
+  concurrency: z.int().positive(),
+});
+function validate(value: unknown): Settings {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new InvalidSetting("Expected saveDir and template settings.");
+  if (!parsed.success)
+    throw new InvalidSetting(
+      "Check saveDir, template, resolution (480, 720, 1080, 1440 or 2160) and concurrency (positive integer).",
+    );
   destination(parsed.data, { artist: "Artist", title: "Title", usdbId: 1 });
   return parsed.data;
 }
 
 export function openStore(dir = envPaths("ultrastar-cli", { suffix: "" }).data) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const sqlite = new Database(join(dir, "ultrastar.sqlite"), { create: true });
+  const file = join(dir, "ultrastar.sqlite");
+  const sqlite = new Database(file, { create: true });
   try {
-    sqlite.exec("PRAGMA busy_timeout = 5000");
-    sqlite
-      .transaction(() => {
-        const row = sqlite.query("PRAGMA user_version").get() as { user_version: number };
-        if (row.user_version > 1) throw new Error("Update UltraStar CLI to read this database.");
-        if (row.user_version === 0)
-          sqlite.exec(`
-        CREATE TABLE preferences (id INTEGER PRIMARY KEY CHECK(id = 1), saveDir TEXT NOT NULL, template TEXT NOT NULL);
-        CREATE TABLE history (path TEXT PRIMARY KEY, root TEXT NOT NULL, usdbId INTEGER NOT NULL,
-          artist TEXT NOT NULL, title TEXT NOT NULL, completed INTEGER NOT NULL);
-        CREATE INDEX recent ON history(root, completed DESC);
-        PRAGMA user_version = 1;
-      `);
-      })
-      .immediate();
+    if (process.platform !== "win32") chmodSync(file, 0o600);
+    migrate(sqlite);
   } catch (error) {
     sqlite.close();
     throw error;
@@ -56,13 +69,38 @@ export function openStore(dir = envPaths("ultrastar-cli", { suffix: "" }).data) 
   const db = drizzle(sqlite);
   function settings(overrides: Partial<Settings> = {}) {
     const saved = db
-      .select({ saveDir: preferences.saveDir, template: preferences.template })
+      .select({
+        saveDir: preferences.saveDir,
+        template: preferences.template,
+        resolution: preferences.resolution,
+        concurrency: preferences.concurrency,
+      })
       .from(preferences)
       .get();
     return validate({ ...defaults, ...saved, ...overrides });
   }
   return {
     settings,
+    // Reserve the identity before making any network request, including across CLI processes.
+    account() {
+      return sqlite
+        .transaction(() => {
+          const saved = db.select().from(account).get();
+          if (saved) return saved;
+          const created = {
+            id: 1,
+            user: `us-${randomBytes(6).toString("hex")}`,
+            pass: randomBytes(15).toString("base64url"),
+            registered: false,
+          };
+          db.insert(account).values(created).run();
+          return created;
+        })
+        .immediate();
+    },
+    registered() {
+      db.update(account).set({ registered: true }).where(eq(account.id, 1)).run();
+    },
     update(patch: Partial<Settings>) {
       return sqlite
         .transaction(() => {

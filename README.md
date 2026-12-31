@@ -11,9 +11,24 @@ bun install --frozen-lockfile
 bun start
 ```
 
-Set `USDB_USER` and `USDB_PASS` in your environment for catalog access. If both are absent, the app reads the old `ultrascrap-cli` cache's `credentials.json`. It never registers accounts. Local configuration and history work offline.
+## First run
 
-In the terminal UI, **Tab** changes fields, **Enter** searches, and **F2** edits library settings. Leave both search fields empty to browse recent changes. Use **↑/↓** to select a result, **←/→** to change pages, **R** to refresh, and **Enter** to review and confirm a download. **Esc** cancels work, backs out, or exits.
+Opening the terminal UI or running your first search or download automatically registers a USDB account and signs in. Registration sends a generated username, password and placeholder email address to USDB. Review the [USDB registration terms](https://usdb.animux.de/index.php?link=lizenz) before connecting. To use your own account instead, set both `USDB_USER` and `USDB_PASS` before launch. The app never copies these overrides into the database.
+
+The rewrite uses a new identity under `ultrastar-cli`. It does not read accounts or history from v1. The generated password is stored in plaintext in the local SQLite database. Keep that file private. The app requests owner-only access on Unix. Configuration and recent history work offline without registration.
+
+## Terminal controls
+
+| Where | Keys |
+| --- | --- |
+| Search | **Tab** switches fields. **Enter** searches. Leave both blank to browse recent changes. |
+| Results | **↑/↓** selects a song, **←/→** changes pages, **R** refreshes and **Esc** edits the search. |
+| Download | **Enter** starts a background download. If the destination exists, review the path and press **Enter** again to replace the song files or **Esc** to keep them. |
+| Queue | **F3** opens the queue. Select a job with **↑/↓**. **X** cancels a waiting or active job, **R** retries and **Esc** returns to the catalog. |
+| Settings | **F2** opens settings. Use **Tab** to change fields, **←/→** to adjust resolution and concurrency, **Enter** to save or **Esc** to discard. |
+| Exit | **Esc** at the search form exits. If transfers are running, confirm with **Enter** to cancel them and quit. |
+
+The queue shows progress per stream, including speed and remaining time when available. You can search and change pages while downloads run.
 
 ## Commands
 
@@ -23,20 +38,28 @@ Use `bun start` in place of `ultrastar` during development.
 ultrastar search --artist "Example" --page 1 --json
 ultrastar config set saveDir "$HOME/Karaoke"
 ultrastar config set template '{{artist}}/{{title}} [{{usdbId}}]'
+ultrastar config set resolution 4k
+ultrastar config set concurrency 3
 ultrastar config list
 ultrastar recent
 ultrastar config reset
 ```
 
-Run `ultrastar download ID` with a USDB ID for material you have permission to download. Use `--save-dir DIR` and `--template PATTERN` to override settings for one download. Add `--json` to a command for versioned output on stdout. Progress and errors go to stderr. Exit codes are 0 for success, 1 for a runtime error, 2 for invalid usage, and 130 for cancellation.
+Run `ultrastar download ID [ID ...]` with the USDB IDs of material you have permission to download. Use `--save-dir DIR`, `--template PATTERN` or `--resolution 1080p` to override settings for one invocation. Multiple IDs run concurrently. Duplicate IDs within a batch are ignored. By default four downloads run at a time.
 
-- The default destination is `./songs/{{artist}} - {{title}}`. Relative save directories resolve from the working directory on each invocation. Templates use forward slashes and support repeated `{{artist}}`, `{{title}}` and `{{usdbId}}` placeholders. Each segment uses the legacy filename cleanup rules.
-- A download uses the first supported YouTube embed in the USDB comments. It requires a linked source and handles one song at a time. It stages `song.txt`, an MP4 up to 1080p and an optional JPEG, validates the streams, then renames the directory. Existing destinations cause an error.
-- Drizzle stores settings and recent history in `ultrastar.sqlite` under the platform's `ultrastar-cli` app data directory. On Linux this defaults to `~/.local/share/ultrastar-cli`. Existing song folders and legacy `downloaded.json` files are left alone. Legacy history import is pending.
+- Resolution is a preference. Choose 480, 720, **1080** (default), 1440 or 2160 (4K). The CLI also accepts the `p` suffix and `4k`. The available formats determine the final resolution.
+- The app uses the first supported YouTube embed in the USDB comments. When none is available it searches for the artist and title and picks the first suitable result out of five. Automatic matches can be wrong.
+- The default destination is `./songs/{{artist}} - {{title}}`. Relative save directories resolve from the working directory on each invocation. Templates use forward slashes and support repeated `{{artist}}`, `{{title}}` and `{{usdbId}}` placeholders.
+- New packages are staged and checked before moving into place. A confirmed replacement updates only `song.txt`, `video.mp4` and the optional `cover.jpg`. Other files stay in place. If no cover is available, a stale cover is removed. Noninteractive and JSON commands refuse to overwrite.
+- Use `--json` for versioned output on stdout. Progress and errors go to stderr. Multi-ID results retain input order and include the path or error for each ID. Exit codes are 0 for success, 1 for a runtime error or skipped replacement, 2 for invalid usage and 130 for cancellation.
+
+## Storage
+
+Settings, the generated account and history live in `ultrastar.sqlite` under the platform's `ultrastar-cli` app data directory. On Linux this defaults to `~/.local/share/ultrastar-cli`. On open, pending migrations run automatically in a single transaction. SQLite schema revision 2 is the 2.0.0 baseline. Existing rewrite preview settings and history are retained. Future schema versions are rejected until the app is upgraded.
 
 ## Development
 
-`bun run check` runs Biome, strict TypeScript and offline tests. The CLI and OpenTUI share the workflows in `src/app.ts`. USDB HTML and login live in `src/usdb.ts`, media tools in `src/media.ts`, path and commit rules in `src/library.ts`, and SQLite in `src/store.ts`.
+`bun run check` runs Biome, strict TypeScript and offline tests. The CLI and OpenTUI share the workflows in `src/app.ts`. USDB HTML and login live in `src/usdb.ts`, media tools in `src/media.ts`, path and commit rules in `src/library.ts`, the download queue in `src/queue.ts` and SQLite in `src/store.ts`. Append schema changes to `src/migrations.ts` in order. Never reorder published migrations.
 
 `bun run build` creates a native executable under `dist/platform` and a Node 22+ npm launcher under `dist/launcher`. Local packages use the development version `0.0.0-local`. Pack both directories with npm and install both tarballs together in a fresh project to test without Bun.
 

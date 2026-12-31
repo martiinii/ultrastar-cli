@@ -49,7 +49,7 @@ test("invalid settings never replace the last valid configuration", async () => 
     ]) {
       expect(() => store.update({ template: pattern })).toThrow(InvalidSetting);
     }
-    expect(store.settings({ saveDir: "once" })).toEqual({ saveDir: "once", template });
+    expect(store.settings({ saveDir: "once" })).toEqual({ ...defaults, saveDir: "once", template });
   } finally {
     store.close();
   }
@@ -100,4 +100,54 @@ test("rejects links to directories outside the library", async () => {
     writePackage({ saveDir, template }, song, new AbortController().signal, async () => {}),
   ).rejects.toThrow();
   expect(await readdir(outside)).toEqual([]);
+});
+
+test("failed, cancelled and stale replacements leave the existing package intact", async () => {
+  const saveDir = await tempDir();
+  const settings = { saveDir, template: "{{usdbId}}" };
+  const controller = new AbortController();
+  const path = destination(settings, song);
+  const file = join(path, "song.txt");
+  await mkdir(path);
+  await Bun.write(file, "original");
+  const replace = (work: () => Promise<void>) =>
+    writePackage(settings, song, controller.signal, work, async () => true);
+  await expect(
+    replace(async () => {
+      throw new Error("failed");
+    }),
+  ).rejects.toThrow("failed");
+  expect(await Bun.file(file).text()).toBe("original");
+  await expect(
+    replace(async () => {
+      await Bun.write(file, "edited while downloading");
+    }),
+  ).rejects.toThrow("Destination changed");
+  await expect(replace(async () => controller.abort())).rejects.toThrow();
+  expect(await Bun.file(file).text()).toBe("edited while downloading");
+  expect(await readdir(saveDir)).toEqual(["17"]);
+});
+
+test("a failed file move midway through overwrite rolls back earlier moves", async () => {
+  const saveDir = await tempDir();
+  const settings = { saveDir, template: "{{usdbId}}" };
+  const path = destination(settings, song);
+  await mkdir(path);
+  const names = ["video.mp4", "cover.jpg", "song.txt"];
+  for (const name of names) await Bun.write(join(path, name), "original");
+  await expect(
+    writePackage(
+      settings,
+      song,
+      new AbortController().signal,
+      async (stage) => {
+        for (const name of names) await Bun.write(join(stage, name), "replacement");
+        // Make the second backup move fail after video.mp4 has been replaced.
+        await mkdir(join(stage, "previous-cover.jpg"));
+      },
+      async () => true,
+    ),
+  ).rejects.toThrow();
+  for (const name of names) expect(await Bun.file(join(path, name)).text()).toBe("original");
+  expect(await readdir(saveDir)).toEqual(["17"]);
 });
