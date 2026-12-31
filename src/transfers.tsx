@@ -2,7 +2,9 @@ import { useState } from "react";
 import type { Application } from "./app.ts";
 import { Skipped, type Song } from "./library.ts";
 import type { Progress } from "./media.ts";
+import { Clickable, type SelectIndex, useListWindow } from "./pointer.tsx";
 import { progressText } from "./progress.ts";
+import { theme as c } from "./theme.ts";
 
 // Own every operation for the lifetime of the renderer. SQLite closes after close() settles.
 export class Tasks {
@@ -19,7 +21,7 @@ export class Tasks {
   }
 }
 
-type Transfer = {
+export type Transfer = {
   song: Song;
   progress: Progress;
   state: "active" | "done" | "error" | "skipped";
@@ -85,76 +87,66 @@ export function useTransfers(app: Application, tasks: Tasks, notify: (message: s
   return { items, start, question: questions[0], recent, refresh: () => setRecent(app.recent()) };
 }
 
-export const palette = {
-  bg: "#0c1220",
-  surface: "#131e30",
-  edge: "#354763",
-  muted: "#a2b3cd",
-  ink: "#edf4ff",
-  mint: "#62e6c3",
-  violet: "#b8a5ff",
-  amber: "#ffd07c",
-  red: "#ff949c",
-  selection: "#233c51",
-};
-
 export function Transfers({
   items,
   selection,
+  onSelect,
   rows,
   width,
 }: {
   items: Transfer[];
-  selection?: number;
+
   rows: number;
   width: number;
-}) {
-  const c = palette;
+} & (
+  | { selection: number; onSelect: SelectIndex }
+  | { selection?: undefined; onSelect: (index: number) => void }
+)) {
   const count = Math.max(1, Math.floor(rows / 3));
   const firstActive = items.findIndex((item) => item.state === "active");
-  const focus = selection ?? (firstActive >= 0 ? firstActive : items.length - 1);
-  const first = Math.max(
-    0,
-    Math.min(items.length - count, selection === undefined ? focus : focus - Math.floor(count / 2)),
+  const follow = Math.max(0, firstActive >= 0 ? firstActive : items.length - 1);
+  const { first, scroll } = useListWindow(
+    items.length,
+    count,
+    selection,
+    selection === undefined ? undefined : onSelect,
+    follow,
   );
-  const size = Math.max(8, Math.min(50, width - 7));
+  const size = Math.max(1, width - 4);
   return (
-    <box overflow="hidden">
-      {items.length === 0 && (
-        <box gap={1}>
-          <text fg={c.muted}>No downloads yet</text>
-          <text fg={c.muted}>
-            Press Enter on a result. You can keep browsing as songs download.
-          </text>
-        </box>
-      )}
+    <box overflow="hidden" {...scroll} flexGrow={selection === undefined ? 0 : 1}>
       {items.slice(first, first + count).map(({ song, state, progress }, i) => {
         const selected = first + i === selection;
-        const color = { done: c.mint, skipped: c.muted, error: c.red, active: c.violet }[state];
+        const color = { done: c.success, skipped: c.muted, error: c.error, active: c.info }[state];
         const mark = {
           done: "✓",
           skipped: "–",
           error: "!",
-          active: progress.label === "Queued" ? "◷" : "↓",
+          active: progress.label === "Queued" ? "○" : "↓",
         }[state];
         const filled = Math.round((size * (progress.percent ?? 0)) / 100);
         return (
-          <box key={song.usdbId} height={3} backgroundColor={selected ? c.selection : undefined}>
-            <text truncate fg={selected ? c.mint : c.ink}>
+          <Clickable
+            key={song.usdbId}
+            onPress={() => onSelect(first + i)}
+            height={3}
+            backgroundColor={selected ? c.activeRow : undefined}
+          >
+            <text wrapMode="none" truncate fg={c.text}>
               <span fg={color}>{selected ? "›" : mark}</span> {song.artist} — {song.title}
             </text>
-            <text truncate fg={color}>
-              {" "}
+            <text wrapMode="none" truncate fg={state === "active" ? c.muted : color}>
+              {"  "}
               {progressText(progress)}
             </text>
             {progress.percent !== undefined && (
               <text>
-                {" "}
-                <span fg={c.mint}>{"━".repeat(filled)}</span>
-                <span fg={c.edge}>{"─".repeat(size - filled)}</span>
+                {"  "}
+                <span fg={c.info}>{"━".repeat(filled)}</span>
+                <span fg={c.border}>{"━".repeat(size - filled)}</span>
               </text>
             )}
-          </box>
+          </Clickable>
         );
       })}
     </box>

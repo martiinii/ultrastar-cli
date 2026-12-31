@@ -21,12 +21,18 @@ The rewrite uses a new identity under `ultrastar-cli`. It does not read accounts
 
 | Where | Keys |
 | --- | --- |
+| Commands | **Ctrl+K** or **F1** opens the command palette. Type to filter, use **↑/↓** to select, then **Enter** to run or **Esc** to close. |
 | Search | **Tab** switches fields. **Enter** searches. Leave both blank to browse recent changes. |
-| Results | **↑/↓** selects a song, **←/→** changes pages, **R** refreshes and **Esc** edits the search. |
-| Download | **Enter** starts a background download. If the destination exists, review the path and press **Enter** again to replace the song files or **Esc** to keep them. |
-| Queue | **F3** opens the queue. Select a job with **↑/↓**. **X** cancels a waiting or active job, **R** retries and **Esc** returns to the catalog. |
+| Results | **↑/↓** selects a song, **←/→** changes pages, **I** shows full song details, **R** refreshes and **Esc** edits the search. |
+| Download | **Enter** starts a background download or opens an active song in the queue. If the destination exists, review the path and press **Ctrl+O** to replace the song files or **Esc** to keep them. |
+| Queue | **F3** opens the queue. Select a job with **↑/↓** and press **I** for full song details. **X** cancels a waiting or active job. **R** retries or downloads a saved song again. **Esc** returns to the catalog. |
 | Settings | **F2** opens settings. Use **Tab** to change fields, **←/→** to adjust resolution and concurrency, **Enter** to save or **Esc** to discard. |
-| Exit | **Esc** at the search form exits. If transfers are running, confirm with **Enter** to cancel them and quit. |
+| Messages | **F4** opens a truncated message. Use **↑/↓** to scroll and **Esc** to close. |
+| Exit | **Esc** at the search form exits. If transfers are running, confirm with **Q** to cancel them and quit. |
+
+In terminals with mouse support, **click a result to select it** or **double-click to download**. Double-clicking a song that’s already downloading opens its queue entry. Click a transfer in the sidebar or below the catalog to manage it.
+
+Use the wheel to scroll results, recent songs, transfers, commands and long messages. Click inside a field to place the cursor. Sidebar commands, footer shortcuts, page and settings arrows, and confirmation buttons all respond to clicks.
 
 The queue shows progress per stream, including speed and remaining time when available. You can search and change pages while downloads run.
 

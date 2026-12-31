@@ -1,0 +1,25 @@
+// T3 Code dark (dc645127): apps/web/src/index.css and packages/shared/src/themePalettes.ts.
+// Use the desktop's true black canvas and composite its translucent controls for RGB terminals.
+export const theme = {
+  canvas: "#000000",
+  surface: "#111111",
+  border: "#2b2b2b",
+  input: "#1e1e1e",
+  text: "#f5f5f5",
+  muted: "#a3a3a3",
+  secondary: "#8f8f8f",
+  sidebarBorder: "#141414",
+  sidebarText: "#f1f3f7",
+  activeRow: "#1a1b1b",
+  hover: "#141414",
+  actionHover: "#3061d9",
+  errorSurface: "#301214",
+  action: "#346bf1",
+  actionText: "#ffffff",
+  info: "#51a2ff",
+  cursor: "#b4cbff",
+  selection: "#343a47",
+  success: "#00d492",
+  warning: "#ffb900",
+  error: "#ff6467",
+} as const;
