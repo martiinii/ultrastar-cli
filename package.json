@@ -1,48 +1,26 @@
 {
-  "name": "ultrastar",
-  "description": "Download songs from UltraStar biggest database",
-  "version": "1.0.1",
-  "type": "module",
+  "name": "ultrastar-cli",
   "private": true,
-  "keywords": [
-    "ultrastar",
-    "cli",
-    "download",
-    "songs"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/martiinii/UltraScrap-cli"
-  },
-  "license": "MIT",
-  "homepage": "https://github.com/martiinii/UltraScrap-cli",
+  "type": "module",
+  "packageManager": "bun@1.5.0",
   "scripts": {
-    "build": "bun run --cwd src build.ts",
-    "start": "bun run src/index.tsx",
-    "format": "biome format --write .",
-    "clean": "git clean -xdf .turbo build",
-    "lint": "biome lint --write .",
-    "bump": "bumpp"
-  },
-  "devDependencies": {
-    "@biomejs/biome": "^2.1.4",
-    "@types/bun": "latest",
-    "@types/react": "^19.1.9",
-    "bumpp": "^10.2.2",
-    "chalk": "^5.5.0",
-    "pretty-bytes": "^7.0.0",
-    "react-devtools-core": "^6.1.5",
-    "tinyglobby": "^0.2.14"
-  },
-  "peerDependencies": {
-    "typescript": "^5"
+    "start": "bun src/main.ts",
+    "check": "biome check src tests scripts && tsc --noEmit && bun test ./tests",
+    "build": "bun scripts/build.ts"
   },
   "dependencies": {
-    "effect": "^3.17.7",
-    "env-paths": "^3.0.0",
-    "ink": "^6.1.0",
-    "ink-spinner": "^5.0.0",
-    "ink-text-input": "^6.0.0",
-    "react": "^19.1.1"
+    "@opentui/core": "0.9.19",
+    "@opentui/react": "0.9.19",
+    "drizzle-orm": "0.45.4",
+    "entities": "9.0.0",
+    "env-paths": "4.0.0",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/bun": "1.5.0",
+    "@types/react": "19.3.4",
+    "typescript": "7.1.2"
   }
 }

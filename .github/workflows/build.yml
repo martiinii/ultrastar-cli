@@ -1,0 +1,114 @@
+name: Build and verify
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: windows-2025, target: win32-x64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run build
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+      - name: Verify the native package and installed launcher
+        run: |
+          test "$(node -p "require('./dist/platform/package.json').name")" = "ultrastar-${{ matrix.target }}"
+          mkdir -p dist/artifacts dist/smoke
+          npm pack ./dist/platform ./dist/launcher --pack-destination dist/artifacts
+          cd dist/smoke
+          echo '{"private":true}' > package.json
+          npm install --offline --ignore-scripts --no-audit --no-fund ../artifacts/*.tgz
+          ./node_modules/.bin/ultrastar --help
+      - name: Keep a single copy of the launcher
+        if: matrix.target != 'linux-x64'
+        shell: bash
+        run: rm dist/artifacts/ultrastar-[0-9]*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-${{ matrix.target }}
+          path: dist/artifacts/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: npm-*
+          merge-multiple: true
+          path: packages
+      - name: Publish platform packages before the launcher
+        working-directory: packages
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          launcher="ultrastar-$version.tgz"
+          test -f "$launcher"
+          tar -xOzf "$launcher" package/package.json > manifest.json
+          node -e '
+            const manifest = require("./manifest.json");
+            if (manifest.name !== "ultrastar" || manifest.version !== process.argv[1]) process.exit(1);
+            for (const [name, version] of Object.entries(manifest.optionalDependencies)) {
+              if (version !== manifest.version) process.exit(1);
+              require("node:fs").accessSync(name + "-" + version + ".tgz");
+              console.log(name);
+            }
+          ' "$version" > platforms
+          publish_package() {
+            local name="$1" file="./$1-$version.tgz" integrity
+            integrity="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+            if ! npm view "$name@$version" dist.integrity >/dev/null 2>&1; then
+              npm publish "$file" --provenance --access public
+            fi
+            for delay in 0 2 4 8 16; do
+              sleep "$delay"
+              if npm view "$name@$version" dist.integrity | grep -Fx "$integrity"; then return 0; fi
+            done
+            echo "::error::Could not verify $name@$version on npm"
+            return 1
+          }
+          while read -r name; do publish_package "$name" </dev/null; done < platforms
+          publish_package ultrastar

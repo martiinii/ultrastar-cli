@@ -1,114 +1,68 @@
 # UltraStar CLI
 
-![Local SQL](https://raw.githubusercontent.com/martiinii/UltraScrap-cli/main/media/demo.gif)
+Search USDB and save UltraStar song packages from the terminal. This branch is an early rewrite.
 
-### What is this?
-UltraStar CLI is the fastest way to build your UltraStar song library. Search the biggest UltraStar database, preview results, and download complete, ready-to-sing folders in one go — lyrics, cover, and video included. No manual stitching. No messy files. Just search, hit Enter, and sing.
+## Run from source
 
-Why it’s awesome:
-- Blazing fast TUI powered by Ink (React for terminals)
-- Pulls from the largest UltraStar DB and auto-fills YouTube links when needed
-- Downloads video via `yt-dlp` with a smooth progress bar
-- Writes proper UltraStar `song.txt` headers and saves `cover.jpg` + `video.mp4`
-- Smart session: securely creates and stores credentials automatically
-- Cross‑platform: Linux, macOS, Windows
+Use Bun 1.5.0. Downloads also require `yt-dlp`, `ffmpeg` and `ffprobe` on your PATH.
 
-
-## Requirements
-
-- yt-dlp (for downloading videos + audio)
-- Either npm (Node.js) or Bun (recommended)
-
-### Install yt-dlp
-- macOS: `brew install yt-dlp` or `pipx install yt-dlp`
-- Windows: `winget install yt-dlp.yt-dlp` or `choco install yt-dlp` or `pipx install yt-dlp`
-- Linux: Use your package manager (e.g. `apt install yt-dlp`, `dnf install yt-dlp`, `pacman -S yt-dlp`) or `pipx install yt-dlp`
-
-If you need more options, see `https://github.com/yt-dlp/yt-dlp#installation`.
-
-### Install a runtime
-- Node.js (for npm): We recommend installing via nvm: `https://github.com/nvm-sh/nvm`
-- Bun (recommended): `curl -fsSL https://bun.sh/install | bash` or see `https://bun.sh`
-
-
-## Quick Start (no install)
-
-Run directly with your favorite package runner:
-
-### npm
-```bash
-npx ultrastar
+```sh
+bun install --frozen-lockfile
+bun start
 ```
 
-### Bun (recommended)
-```bash
-bunx --bun ultrastar
+## First run
+
+Opening the terminal UI or running your first search or download automatically registers a USDB account and signs in. Registration sends a generated username, password and placeholder email address to USDB. Review the [USDB registration terms](https://usdb.animux.de/index.php?link=lizenz) before connecting. To use your own account instead, set both `USDB_USER` and `USDB_PASS` before launch. The app never copies these overrides into the database.
+
+The rewrite uses a new identity under `ultrastar-cli`. It does not read accounts or history from v1. The generated password is stored in plaintext in the local SQLite database. Keep that file private. The app requests owner-only access on Unix. Configuration and recent history work offline without registration.
+
+## Terminal controls
+
+| Where | Keys |
+| --- | --- |
+| Search | **Tab** switches fields. **Enter** searches. Leave both blank to browse recent changes. |
+| Results | **↑/↓** selects a song, **←/→** changes pages, **R** refreshes and **Esc** edits the search. |
+| Download | **Enter** starts a background download. If the destination exists, review the path and press **Enter** again to replace the song files or **Esc** to keep them. |
+| Queue | **F3** opens the queue. Select a job with **↑/↓**. **X** cancels a waiting or active job, **R** retries and **Esc** returns to the catalog. |
+| Settings | **F2** opens settings. Use **Tab** to change fields, **←/→** to adjust resolution and concurrency, **Enter** to save or **Esc** to discard. |
+| Exit | **Esc** at the search form exits. If transfers are running, confirm with **Enter** to cancel them and quit. |
+
+The queue shows progress per stream, including speed and remaining time when available. You can search and change pages while downloads run.
+
+## Commands
+
+Use `bun start` in place of `ultrastar` during development.
+
+```sh
+ultrastar search --artist "Example" --page 1 --json
+ultrastar config set saveDir "$HOME/Karaoke"
+ultrastar config set template '{{artist}}/{{title}} [{{usdbId}}]'
+ultrastar config set resolution 4k
+ultrastar config set concurrency 3
+ultrastar config list
+ultrastar recent
+ultrastar config reset
 ```
 
-The first run will check yt-dlp and initialize a session. Use the search form, pick a song, and press Enter to download. Your songs will be saved under `./songs/Artist - Title/`.
+Run `ultrastar download ID [ID ...]` with the USDB IDs of material you have permission to download. Use `--save-dir DIR`, `--template PATTERN` or `--resolution 1080p` to override settings for one invocation. Multiple IDs run concurrently. Duplicate IDs within a batch are ignored. By default four downloads run at a time.
 
+- Resolution is a preference. Choose 480, 720, **1080** (default), 1440 or 2160 (4K). The CLI also accepts the `p` suffix and `4k`. The available formats determine the final resolution.
+- The app uses the first supported YouTube embed in the USDB comments. When none is available it searches for the artist and title and picks the first suitable result out of five. Automatic matches can be wrong.
+- The default destination is `./songs/{{artist}} - {{title}}`. Relative save directories resolve from the working directory on each invocation. Templates use forward slashes and support repeated `{{artist}}`, `{{title}}` and `{{usdbId}}` placeholders.
+- New packages are staged and checked before moving into place. A confirmed replacement updates only `song.txt`, `video.mp4` and the optional `cover.jpg`. Other files stay in place. If no cover is available, a stale cover is removed. Noninteractive and JSON commands refuse to overwrite.
+- Use `--json` for versioned output on stdout. Progress and errors go to stderr. Multi-ID results retain input order and include the path or error for each ID. Exit codes are 0 for success, 1 for a runtime error or skipped replacement, 2 for invalid usage and 130 for cancellation.
 
-## Keyboard Shortcuts
-- In search form: Tab = switch field, Enter = search, Esc = quit
-- In results: ↑/↓ = select, Enter = download, ←/→ = page, e = edit search, r = refresh, Esc = back
+## Storage
 
+Settings, the generated account and history live in `ultrastar.sqlite` under the platform's `ultrastar-cli` app data directory. On Linux this defaults to `~/.local/share/ultrastar-cli`. On open, pending migrations run automatically in a single transaction. SQLite schema revision 2 is the 2.0.0 baseline. Existing rewrite preview settings and history are retained. Future schema versions are rejected until the app is upgraded.
 
-## Links
-- https://usdb.animux.de - The biggest database of UltraStar songs (lyrics only)
-- https://ultrastar-es.org/ – Smaller database of songs, includes audio and video. You can download *UltraStar WorldParty* here.
+## Development
 
+`bun run check` runs Biome, strict TypeScript and offline tests. The CLI and OpenTUI share the workflows in `src/app.ts`. USDB HTML and login live in `src/usdb.ts`, media tools in `src/media.ts`, path and commit rules in `src/library.ts`, the download queue in `src/queue.ts` and SQLite in `src/store.ts`. Append schema changes to `src/migrations.ts` in order. Never reorder published migrations.
 
-## How it works (under the hood)
-- Searches songs on USDB
-- Resolves a YouTube link from USDB when available; otherwise searches YouTube
-- Downloads the video with yt-dlp while showing progress
-- Fetches cover art and lyrics, and writes a proper UltraStar `song.txt`
-- Outputs a complete folder per song: `song.txt`, `cover.jpg`, `video.mp4`
+`bun run build` creates a native executable under `dist/platform` and a Node 22+ npm launcher under `dist/launcher`. Local packages use the development version `0.0.0-local`. Pack both directories with npm and install both tarballs together in a fresh project to test without Bun.
 
+GitHub Actions builds and checks the packed launcher on Linux x64 (glibc), macOS x64 and arm64, and Windows x64. Each launcher pins all four optional platform packages to the same version.
 
-## Develop
-
-This project uses Bun. You can still run the built CLI with Node, but development is Bun-first.
-
-### Setup
-```bash
-bun install
-```
-
-### Start the TUI in dev
-```bash
-bun run start
-```
-
-### Build the distributable CLI
-```bash
-bun run build
-# Artifacts are written to ./build/dist
-```
-
-### Try the built CLI locally
-```bash
-node build/dist/index.js
-# or
-bun build/dist/index.js
-# or on Unix systems (shebang-enabled):
-./build/dist/index.js
-```
-
-### Lint & Format
-```bash
-bun run lint
-bun run format
-```
-
-### Project structure (high level)
-- `src/ui/` – TUI (Ink) components and interactions
-- `src/api/` – USDB and YouTube integrations (search, download, auth)
-- `src/storage/` – Local cache: credentials, downloaded song list
-- `src/build.ts` – Build script (Bun bundler)
-
-
-## Troubleshooting
-- yt-dlp not found: Install it and ensure it’s on your PATH, then re-run the CLI
-- No results: Try different keywords or fewer filters (artist/title)
-- Permission issues writing songs: Run in a directory you own or adjust permissions
+Only a published stable GitHub Release tagged `vX.Y.Z` enters the npm job. Before the first release, secure the GitHub `npm` environment with reviewer approval, establish ownership of `ultrastar` and the four platform names, and configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) for each package with the public repository, `build.yml` and environment `npm`. The job publishes with provenance and verifies the registry integrity of each platform tarball before publishing the launcher.
