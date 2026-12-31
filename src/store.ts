@@ -63,7 +63,7 @@ export function openStore(dir = envPaths("ultrastar-cli", { suffix: "" }).data) 
     if (process.platform !== "win32") chmodSync(file, 0o600);
     migrate(sqlite);
   } catch (error) {
-    sqlite.close();
+    sqlite.close(true);
     throw error;
   }
   const db = drizzle(sqlite);
@@ -126,6 +126,7 @@ export function openStore(dir = envPaths("ultrastar-cli", { suffix: "" }).data) 
         .limit(15)
         .all();
     },
-    close: () => sqlite.close(),
+    // Finalize Drizzle's prepared statements immediately so Windows releases the file.
+    close: () => sqlite.close(true),
   };
 }
