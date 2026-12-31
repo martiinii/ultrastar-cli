@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.tgz
+*.sqlite*
+/songs/
+/legacy-app/
+/.scratch/

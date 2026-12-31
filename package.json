@@ -1,0 +1,26 @@
+{
+  "name": "ultrastar-cli",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "check": "biome check src tests scripts && tsc --noEmit && bun test ./tests",
+    "build": "bun scripts/build.ts"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.19",
+    "@opentui/react": "0.9.19",
+    "drizzle-orm": "0.45.4",
+    "entities": "9.0.0",
+    "env-paths": "4.0.0",
+    "react": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/bun": "1.5.0",
+    "@types/react": "19.3.4",
+    "typescript": "7.1.2"
+  }
+}
